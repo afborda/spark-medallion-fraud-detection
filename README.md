@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/spark-fraud-logo.png" alt="Spark Medallion Fraud Detection" width="160">
+</p>
+
 # 🔍 Fraud Detection Data Pipeline
 
 > Pipeline de detecção de fraudes bancárias usando arquitetura Medallion com Apache Spark
