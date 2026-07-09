@@ -156,6 +156,7 @@ start_streaming() {
         --conf spark.streaming.stopGracefullyOnShutdown=true \
         --conf spark.sql.adaptive.enabled=true \
         --conf spark.dynamicAllocation.enabled=false \
+        --conf spark.driver.host=fraud_spark_master \
         /jobs/streaming/streaming_to_postgres.py
     
     # Aguardar inicialização

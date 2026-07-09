@@ -17,9 +17,10 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
     ports:
-      - "5432:5432"
+      - "5435:5432"
     volumes:
       - ./docker_volumes/postgres:/var/lib/postgresql/data
+      - ./docker/postgres-init:/docker-entrypoint-initdb.d:ro
     deploy:
       resources:
         limits:
@@ -93,12 +94,17 @@ services:
     environment:
       KAFKA_BROKER_ID: 1
       KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      # Dois listeners: PLAINTEXT (interno Docker) + HOST (acesso do Mac via localhost:29092)
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,HOST://0.0.0.0:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,HOST://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_LOG_RETENTION_HOURS: 168  # Manter logs por 7 dias
       KAFKA_LOG_RETENTION_BYTES: 10737418240  # 10GB max
     ports:
       - "9092:9092"
+      - "29092:29092"
     volumes:
       - ./docker_volumes/kafka:/var/lib/kafka/data
     deploy:
@@ -125,11 +131,12 @@ services:
     command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master
     networks:
       - default
-      - traefik-network
     environment:
       SPARK_MASTER_HOST: spark-master
       SPARK_MASTER_PORT: 7077
       SPARK_MASTER_WEBUI_PORT: 8080
+      SPARK_LOCAL_IP: 0.0.0.0
+      SPARK_PUBLIC_DNS: spark-master
       # Credenciais injetadas via variáveis de ambiente (lidas pelo config.py)
       MINIO_ENDPOINT: ${MINIO_ENDPOINT:-http://minio:9000}
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
@@ -253,7 +260,86 @@ services:
       start_period: 60s
     restart: unless-stopped
 
-  # Workers 3-4 removidos - agora usando 2 workers robustos
+  # ============================================
+  # Workers 3-4 — segunda metade do cluster
+  # Usados para Silver/Gold streaming contínuo (Lambda → Kappa)
+  # Total cluster: 4 workers × 2 cores × 5GB = 8 cores / 20GB
+  # ============================================
+  spark-worker-3:
+    image: spark-fraud:baked
+    container_name: fraud_spark_worker_3
+    depends_on:
+      - spark-master
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
+    environment:
+      SPARK_WORKER_CORES: 2
+      SPARK_WORKER_MEMORY: 5g
+      SPARK_WORKER_WEBUI_PORT: 8081
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+      POSTGRES_DB: ${POSTGRES_DB:-fraud_db}
+      POSTGRES_USER: ${POSTGRES_USER:-fraud_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fraud123}
+    ports:
+      - "8084:8081"
+    volumes:
+      - ./data:/data
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 6G
+        reservations:
+          cpus: '1.0'
+          memory: 3G
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8081"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    restart: unless-stopped
+
+  spark-worker-4:
+    image: spark-fraud:baked
+    container_name: fraud_spark_worker_4
+    depends_on:
+      - spark-master
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
+    environment:
+      SPARK_WORKER_CORES: 2
+      SPARK_WORKER_MEMORY: 5g
+      SPARK_WORKER_WEBUI_PORT: 8081
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+      POSTGRES_DB: ${POSTGRES_DB:-fraud_db}
+      POSTGRES_USER: ${POSTGRES_USER:-fraud_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fraud123}
+    ports:
+      - "8085:8081"
+    volumes:
+      - ./data:/data
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 6G
+        reservations:
+          cpus: '1.0'
+          memory: 3G
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8081"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    restart: unless-stopped
 
   # ============================================
   # METABASE - Business Intelligence Dashboard
@@ -276,7 +362,7 @@ services:
       MB_DB_HOST: ${MB_DB_HOST}
       MB_SITE_URL: ${MB_SITE_URL}
     ports:
-      - "3000:3000"
+      - "3001:3000"
     volumes:
       - ./docker_volumes/metabase:/metabase-data
     deploy:
@@ -319,13 +405,12 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       KAFKA_TOPIC: transactions
     command: >
-      stream.py
-        --target kafka
-        --kafka-server kafka:9092
-        --kafka-topic transactions
-        --rate ${STREAM_RATE:-10}
-        --customers ${STREAM_CUSTOMERS:-1000}
-        --fraud-rate ${STREAM_FRAUD_RATE:-0.02}
+      --target kafka
+      --kafka-server kafka:9092
+      --kafka-topic transactions
+      --rate ${STREAM_RATE:-10}
+      --customers ${STREAM_CUSTOMERS:-1000}
+      --fraud-rate ${STREAM_FRAUD_RATE:-0.02}
     deploy:
       resources:
         limits:

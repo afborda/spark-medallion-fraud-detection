@@ -2,6 +2,12 @@
 🥈 SILVER LAYER - Bronze → Silver (STREAMING)
 Spark Streaming - Bronze para Silver Layer
 
+⚠️  STATUS: NÃO MONITORADO PELO SUPERVISOR
+    O pipeline ativo de streaming é `streaming_to_postgres.py` (Kafka → Postgres direto).
+    Este job só faz sentido se houver um produtor escrevendo em
+    s3a://fraud-data/streaming/bronze/transactions — verifique antes de subir.
+    Se ninguém o invoca, considerar mover para `legacy/`.
+
 Lê dados Bronze, aplica limpeza e enriquece com indicadores de risco.
 
 TIPO: STREAMING (tempo real)
@@ -252,7 +258,7 @@ def main():
         .option("path", "s3a://fraud-data/streaming/silver/transactions") \
         .option("checkpointLocation", "s3a://fraud-data/streaming/checkpoints/silver") \
         .outputMode("append") \
-        .trigger(processingTime="15 seconds") \
+        .trigger(processingTime="10 seconds") \
         .start()
     
     print("✅ Escrevendo no MinIO: s3a://fraud-data/streaming/silver/transactions")

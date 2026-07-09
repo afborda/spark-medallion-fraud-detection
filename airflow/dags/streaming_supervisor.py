@@ -11,9 +11,10 @@ Este DAG atua como supervisor dos jobs de streaming:
 Schedule: A cada 5 minutos
 Recursos: Não consome cores do Spark (roda no Airflow)
 
-ARQUITETURA DE WORKERS DEDICADOS:
-- Workers 1-2: STREAMING (6GB, 2 cores) - Monitorado por este DAG
-- Workers 3-4: BATCH (6GB, 2 cores) - Gerenciado pelo medallion_pipeline
+ARQUITETURA DO CLUSTER (live):
+- 1 master + 2 workers (cada 2 cores / 5GB)
+- Streaming usa --total-executor-cores 2 (50% do cluster)
+- Batch usa --total-executor-cores 4 (100%) — coexistência por particionamento de cores no submit
 
 Jobs monitorados:
 - streaming_to_postgres (2 cores) - Kafka → PostgreSQL
@@ -36,11 +37,18 @@ from discord_notifier import (
     notify_supervisor_execution
 )
 
+import os
+
 # ==========================================
 # CONFIGURAÇÃO
 # ==========================================
 SPARK_MASTER_URL = "http://spark-master:8080/json/"  # Dentro do Docker
 SPARK_MASTER_CONTAINER = "fraud_spark_master"
+
+# Mínimo de workers para considerar o cluster saudável.
+# Cluster live tem 2 workers — default 1 permite tolerar a queda de um deles
+# sem que o supervisor pare de monitorar streaming.
+MIN_ALIVE_WORKERS = int(os.getenv("SUPERVISOR_MIN_ALIVE_WORKERS", "1"))
 
 # Configuração dos jobs de streaming (APENAS streaming_to_postgres)
 # streaming_realtime_dashboard removido - Metabase faz agregações via SQL
@@ -53,7 +61,7 @@ STREAMING_JOBS = {
     }
 }
 
-TOTAL_STREAMING_CORES = 2  # Workers 1-2 dedicados ao streaming
+TOTAL_STREAMING_CORES = 2  # Streaming usa 2 dos 4 cores do cluster
 MAX_CLUSTER_USAGE = 0.5    # Streaming usa 50% do cluster (2 de 4 cores)
 
 default_args = {
@@ -94,16 +102,16 @@ def check_spark_cluster(**context):
         
         # Salva no XCom para próximas tasks
         context['ti'].xcom_push(key='cluster_status', value={
-            'healthy': alive_workers >= 2,  # Mínimo 2 workers (temos 4)
+            'healthy': alive_workers >= MIN_ALIVE_WORKERS,
             'alive_workers': alive_workers,
             'total_cores': total_cores,
             'cores_used': cores_used,
             'cores_free': total_cores - cores_used,
             'active_apps': active_apps
         })
-        
-        if alive_workers < 2:
-            reason = f"Apenas {alive_workers} workers ativos (mínimo: 2)"
+
+        if alive_workers < MIN_ALIVE_WORKERS:
+            reason = f"Apenas {alive_workers} workers ativos (mínimo: {MIN_ALIVE_WORKERS})"
             notify_cluster_unhealthy(
                 cluster_status={
                     'alive_workers': alive_workers,
